@@ -27,9 +27,13 @@ function getAuthHeaders() {
 }
 
 async function request(path, options = {}) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
       headers: getAuthHeaders(),
+      signal: controller.signal,
       ...options,
     });
 
@@ -40,8 +44,14 @@ async function request(path, options = {}) {
 
     return await response.json();
   } catch (error) {
-    console.error(`[Auth API Error] ${path}:`, error.message);
-    throw error;
+    const message =
+      error.name === 'AbortError'
+        ? 'Authentication request timed out. Please try again.'
+        : error.message;
+    console.error(`[Auth API Error] ${path}:`, message);
+    throw new Error(message);
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

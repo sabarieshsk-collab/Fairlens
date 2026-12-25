@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
 import { loginCompany, googleLoginCompany, isLoggedIn } from '../services/auth';
 import { useAuth } from '../hooks/useAuth';
-import { signInWithPopup } from 'firebase/auth';
+import { signInWithRedirect, getRedirectResult } from 'firebase/auth';
 import { auth, googleProvider } from '../config/firebase';
 import {
   EyeIcon,
@@ -28,6 +28,77 @@ export default function Login() {
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
+  const redirectProcessedRef = useRef(false);
+
+  const completeGoogleAuth = useCallback(async (firebaseUser) => {
+    const idToken = await firebaseUser.getIdToken();
+    const response = await googleLoginCompany(idToken, {
+      name: firebaseUser.displayName,
+      email: firebaseUser.email,
+      photoURL: firebaseUser.photoURL,
+      uid: firebaseUser.uid,
+    });
+
+    if (!response?.token) {
+      throw new Error('Authentication server did not return a session token.');
+    }
+
+    if (response.company) {
+      setUser?.(response.company);
+    }
+
+    navigate('/dashboard', { replace: true });
+  }, [navigate, setUser]);
+
+  const formatGoogleAuthError = (err) => {
+    if (err.code === 'auth/configuration-not-found') {
+      return 'Google Sign-In is not enabled in Firebase Console. Please go to Firebase Console -> Authentication -> Sign-in method and enable Google.';
+    }
+    if (err.code === 'auth/popup-closed-by-user') {
+      return 'Google sign-in was cancelled. Please try again.';
+    }
+    if (err.code === 'auth/popup-blocked') {
+      return 'Popup was blocked by your browser. Redirecting to Google sign-in...';
+    }
+    if (err.code === 'auth/unauthorized-domain') {
+      const currentDomain = typeof window !== 'undefined' ? window.location.hostname : 'current domain';
+      return `Domain unauthorized (${currentDomain}). Please add "${currentDomain}" in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+    }
+    if (err.code === 'auth/cancelled-popup-request') {
+      return 'Another Google sign-in attempt is already in progress.';
+    }
+    return err.message || 'Google authentication failed. Please try again.';
+  };
+
+  useEffect(() => {
+    if (redirectProcessedRef.current || isLoggedIn()) {
+      return;
+    }
+    redirectProcessedRef.current = true;
+
+    let active = true;
+
+    async function handleRedirectCompletion() {
+      try {
+        const result = await getRedirectResult(auth);
+        if (!active || !result?.user) return;
+        setGoogleLoading(true);
+        await completeGoogleAuth(result.user);
+      } catch (err) {
+        if (!active) return;
+        setError(formatGoogleAuthError(err));
+      } finally {
+        if (active) {
+          setGoogleLoading(false);
+        }
+      }
+    }
+
+    handleRedirectCompletion();
+    return () => {
+      active = false;
+    };
+  }, [completeGoogleAuth]);
 
   if (isLoggedIn()) {
     return <Navigate to="/dashboard" replace />;
@@ -61,42 +132,15 @@ export default function Login() {
   };
 
   const handleGoogleSignIn = async () => {
+    if (googleLoading) return;
     setError('');
     setInfoMessage('');
     setGoogleLoading(true);
 
     try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const user = result.user;
-      const idToken = await user.getIdToken();
-
-      const response = await googleLoginCompany(idToken, {
-        name: user.displayName,
-        email: user.email,
-        photoURL: user.photoURL,
-        uid: user.uid,
-      });
-
-      if (response?.company) {
-        setUser?.(response.company);
-      }
-
-      navigate('/dashboard', { replace: true });
+      await signInWithRedirect(auth, googleProvider);
     } catch (err) {
-      if (err.code === 'auth/configuration-not-found') {
-        setError('Google Sign-In is not enabled in Firebase Console. Please go to Firebase Console -> Authentication -> Sign-in method and enable Google.');
-      } else if (err.code === 'auth/popup-closed-by-user') {
-        setError('Google sign-in was cancelled. Please try again.');
-      } else if (err.code === 'auth/popup-blocked') {
-        setError('Popup was blocked by your browser. Please allow popups for Google sign-in.');
-      } else if (err.code === 'auth/unauthorized-domain') {
-        const currentDomain = typeof window !== 'undefined' ? window.location.hostname : 'current domain';
-        setError(`Domain unauthorized (${currentDomain}). Please add "${currentDomain}" in Firebase Console -> Authentication -> Settings -> Authorized domains.`);
-      } else if (err.code === 'auth/cancelled-popup-request') {
-        // Ignore duplicate request
-      } else {
-        setError(err.message || 'Google authentication failed. Please try again.');
-      }
+      setError(formatGoogleAuthError(err));
       setGoogleLoading(false);
     }
   };

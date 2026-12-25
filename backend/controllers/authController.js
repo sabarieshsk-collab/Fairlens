@@ -117,66 +117,53 @@ async function login(req, res, next) {
 
 async function googleLogin(req, res, next) {
   try {
-    const { idToken, name, email: bodyEmail, photoURL, uid: bodyUid, userInfo: bodyUserInfo } = req.body;
+    const { idToken, name, photoURL, userInfo: bodyUserInfo } = req.body;
     const userInfo = bodyUserInfo || {};
 
-    const emailParam = bodyEmail || userInfo.email || '';
-    const nameParam = name || userInfo.name || userInfo.displayName || '';
-    const photoParam = photoURL || userInfo.photoURL || userInfo.picture || '';
-    const uidParam = bodyUid || userInfo.uid || '';
-
-    if (!idToken && !emailParam) {
-      return res.status(400).json({ message: 'Firebase ID token or Google account email is required' });
+    if (!idToken || typeof idToken !== 'string') {
+      return res.status(400).json({ message: 'Firebase ID token is required' });
     }
 
-    let decodedToken = null;
-
-    if (idToken) {
-      try {
-        const auth = getFirebaseAuth();
-        decodedToken = await auth.verifyIdToken(idToken);
-      } catch (firebaseErr) {
-        console.warn('Firebase Admin verifyIdToken warning:', firebaseErr.message);
-        if (emailParam) {
-          decodedToken = {
-            email: emailParam,
-            name: nameParam || emailParam.split('@')[0],
-            picture: photoParam,
-            uid: uidParam,
-          };
-        } else {
-          return res.status(401).json({ message: 'Invalid or expired Firebase ID token' });
-        }
-      }
-    } else if (emailParam) {
-      decodedToken = {
-        email: emailParam,
-        name: nameParam || emailParam.split('@')[0],
-        picture: photoParam,
-        uid: uidParam,
-      };
-    }
-
-    if (!decodedToken || !decodedToken.email) {
+    let decodedToken;
+    try {
+      const firebaseAuth = getFirebaseAuth();
+      decodedToken = await firebaseAuth.verifyIdToken(idToken);
+    } catch (firebaseErr) {
+      console.warn('Firebase Admin verifyIdToken failed:', firebaseErr.message);
       return res.status(401).json({ message: 'Invalid or expired Firebase ID token' });
     }
 
+    if (!decodedToken || !decodedToken.email) {
+      return res.status(401).json({ message: 'Verified Firebase token does not contain an email address' });
+    }
+
     const email = decodedToken.email.toLowerCase().trim();
-    const userName = decodedToken.name || nameParam || email.split('@')[0] || 'Company User';
-    const userPicture = decodedToken.picture || photoParam || '';
-    const userUid = decodedToken.uid || uidParam || '';
+    const userName =
+      decodedToken.name || name || userInfo.name || userInfo.displayName || email.split('@')[0] || 'Company User';
+    const userPicture = decodedToken.picture || photoURL || userInfo.photoURL || userInfo.picture || '';
+    const userUid = decodedToken.uid || '';
 
     let company = await Company.findOne({ email });
 
     if (!company) {
-      company = await Company.create({
-        companyName: userName,
-        email: email,
-        firebaseUid: userUid,
-        googleAuth: true,
-        picture: userPicture,
-      });
-    } else {
+      try {
+        company = await Company.create({
+          companyName: userName,
+          email,
+          firebaseUid: userUid,
+          googleAuth: true,
+          picture: userPicture,
+        });
+      } catch (createErr) {
+        if (createErr.code === 11000) {
+          company = await Company.findOne({ email });
+        } else {
+          throw createErr;
+        }
+      }
+    }
+
+    if (company) {
       let isUpdated = false;
       if (!company.firebaseUid && userUid) {
         company.firebaseUid = userUid;

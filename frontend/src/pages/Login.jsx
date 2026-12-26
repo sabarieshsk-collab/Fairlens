@@ -1,8 +1,8 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
 import { loginCompany, googleLoginCompany, isLoggedIn } from '../services/auth';
 import { useAuth } from '../hooks/useAuth';
-import { signInWithRedirect, getRedirectResult } from 'firebase/auth';
+import { signInWithPopup } from 'firebase/auth';
 import { auth, googleProvider } from '../config/firebase';
 import {
   EyeIcon,
@@ -28,27 +28,7 @@ export default function Login() {
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
-  const redirectProcessedRef = useRef(false);
-
-  const completeGoogleAuth = useCallback(async (firebaseUser) => {
-    const idToken = await firebaseUser.getIdToken();
-    const response = await googleLoginCompany(idToken, {
-      name: firebaseUser.displayName,
-      email: firebaseUser.email,
-      photoURL: firebaseUser.photoURL,
-      uid: firebaseUser.uid,
-    });
-
-    if (!response?.token) {
-      throw new Error('Authentication server did not return a session token.');
-    }
-
-    if (response.company) {
-      setUser?.(response.company);
-    }
-
-    navigate('/dashboard', { replace: true });
-  }, [navigate, setUser]);
+  const googleInFlightRef = useRef(false);
 
   const formatGoogleAuthError = (err) => {
     if (err.code === 'auth/configuration-not-found') {
@@ -58,47 +38,23 @@ export default function Login() {
       return 'Google sign-in was cancelled. Please try again.';
     }
     if (err.code === 'auth/popup-blocked') {
-      return 'Popup was blocked by your browser. Redirecting to Google sign-in...';
+      return 'Popup was blocked by your browser. Please allow popups for this site and try again.';
     }
     if (err.code === 'auth/unauthorized-domain') {
       const currentDomain = typeof window !== 'undefined' ? window.location.hostname : 'current domain';
       return `Domain unauthorized (${currentDomain}). Please add "${currentDomain}" in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
     }
     if (err.code === 'auth/cancelled-popup-request') {
-      return 'Another Google sign-in attempt is already in progress.';
+      return 'Another Google sign-in popup is already open. Please complete or close it and try again.';
+    }
+    if (err.code === 'auth/account-exists-with-different-credential') {
+      return 'An account already exists with this email using a different sign-in method.';
+    }
+    if (err.code === 'auth/network-request-failed') {
+      return 'Network error while contacting Google authentication. Please check your connection and try again.';
     }
     return err.message || 'Google authentication failed. Please try again.';
   };
-
-  useEffect(() => {
-    if (redirectProcessedRef.current || isLoggedIn()) {
-      return;
-    }
-    redirectProcessedRef.current = true;
-
-    let active = true;
-
-    async function handleRedirectCompletion() {
-      try {
-        const result = await getRedirectResult(auth);
-        if (!active || !result?.user) return;
-        setGoogleLoading(true);
-        await completeGoogleAuth(result.user);
-      } catch (err) {
-        if (!active) return;
-        setError(formatGoogleAuthError(err));
-      } finally {
-        if (active) {
-          setGoogleLoading(false);
-        }
-      }
-    }
-
-    handleRedirectCompletion();
-    return () => {
-      active = false;
-    };
-  }, [completeGoogleAuth]);
 
   if (isLoggedIn()) {
     return <Navigate to="/dashboard" replace />;
@@ -132,15 +88,39 @@ export default function Login() {
   };
 
   const handleGoogleSignIn = async () => {
-    if (googleLoading) return;
+    if (googleInFlightRef.current || googleLoading) return;
+    googleInFlightRef.current = true;
     setError('');
     setInfoMessage('');
     setGoogleLoading(true);
 
     try {
-      await signInWithRedirect(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
+      if (!result?.user) {
+        throw new Error('Google sign-in did not return a user account.');
+      }
+
+      const idToken = await result.user.getIdToken();
+      const response = await googleLoginCompany(idToken, {
+        name: result.user.displayName,
+        email: result.user.email,
+        photoURL: result.user.photoURL,
+        uid: result.user.uid,
+      });
+
+      if (!response?.token) {
+        throw new Error('Authentication server did not return a session token.');
+      }
+
+      if (response.company) {
+        setUser?.(response.company);
+      }
+
+      navigate('/dashboard', { replace: true });
     } catch (err) {
       setError(formatGoogleAuthError(err));
+    } finally {
+      googleInFlightRef.current = false;
       setGoogleLoading(false);
     }
   };
